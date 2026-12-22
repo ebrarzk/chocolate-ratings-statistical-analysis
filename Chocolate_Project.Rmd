@@ -1,0 +1,352 @@
+---
+title: "What Is Associated with Chocolate Bar Ratings?"
+
+author:
+  - "Belemir DERMAN - 24023050"
+  - "Beren Nisa ARSLANTÜRK - 24023044"
+  - "Ebrar Zeynep KOÇAK - 24023019"
+  - "Melek CAN - 25023029"
+  - "Ömer Faruk TOKATLI - 24023082"
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+    theme: yeti
+    
+---
+<style>
+  body { max-width: 850px; margin: auto; font-size: 16px; line-height: 1.6; }
+  h2 { border-bottom: 1px solid #ddd; padding-bottom: 6px; margin-top: 30px; }
+</style>
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE,
+                      fig.width = 9, fig.height = 5.5)
+library(dplyr)
+library(ggplot2)
+library(ggpubr)
+library(rstatix)
+```
+
+# Introduction
+
+We chose the chocolate bar ratings dataset for two reasons. First, it is a fun topic, because everybody has an opinion about chocolate. Second, it has many types of variables: numeric variables (rating, cocoa percentage), categorical variables (country, company), and text variables (taste notes). This makes it suitable for dplyr, ggplot2, ggpubr and rstatix, and for many different hypothesis tests.
+
+We want to find out whether the features of dark chocolate bars are related to their ratings. Our five questions are about cocoa percentage, number of ingredients, bean origin, manufacturer location, and lecithin(an ingredient that gives chocolate a smooth texture). For each question we write the hypotheses, make a graph, apply a suitable test, and comment on the result. We use a significance level of 0.05.
+
+# Dataset and preparation
+
+The data come from TidyTuesday (January 2022), and the original source is Flavors of Cacao. Each row is one reviewed chocolate bar. The file has 2,530 rows and 10 columns. The reviews are from 2006 to 2021. Ratings are on a 1–5 scale, but the highest rating in this file is 4.
+
+## Variables
+
+| Variable | Meaning |
+|------------------------------------|------------------------------------|
+| `ref` | Review number. Newer reviews have higher numbers. |
+| `company_manufacturer` | Name of the company that made the bar. |
+| `company_location` | Country where the company is located. |
+| `review_date` | Year when the bar was reviewed. |
+| `country_of_bean_origin` | Country where the cocoa beans were grown. |
+| `specific_bean_origin_or_bar_name` | Specific region of the beans or the name of the bar. |
+| `cocoa_percent` | Percentage of cocoa in the bar (for example, 70%). |
+| `ingredients` | Number of ingredients and their codes (B = beans, S = sugar, C = cocoa butter, V = vanilla, L = lecithin, Sa = salt, S\* = other sweetener). For example, "3- B,S,C". |
+| `most_memorable_characteristics` | Short taste notes written by the reviewer (for example, "creamy, nutty"). |
+| `rating` | Rating of the bar given by the reviewer. Higher is better. |
+
+## Missing values and new variables
+
+The `ingredients` column has 87 missing values. We remove them only in the analyses that need ingredient information.
+
+We made some changes to the data:
+
+- We changed cocoa percentage into a number.
+- We took the number of ingredients out of the `ingredients` column.
+- We made new categorical variables.
+- We defined a high rating as 3.5 or above, like the "Highly Recommended" group in the source.
+- We chose the four bean origins used later by how often they appear, not by their ratings.
+
+```{r preparation}
+raw <- read.csv("chocolate.csv", stringsAsFactors = FALSE)
+
+chocolate <- raw %>%
+  mutate(
+    cocoa_pct    = as.numeric(sub("%", "", cocoa_percent)),
+    ingredient_n = as.integer(sub("-.*", "", ingredients)),
+    maker_group  = factor(if_else(company_location == "U.S.A.", "USA", "Other")),
+    high_rating  = factor(if_else(rating >= 3.5, "Yes", "No"),
+                          levels = c("No", "Yes")),
+    lecithin     = factor(case_when(is.na(ingredients) ~ NA_character_,
+                                    grepl("L", ingredients, fixed = TRUE) ~ "Yes",
+                                    TRUE ~ "No"),
+                          levels = c("No", "Yes")),
+    cocoa_band   = cut(cocoa_pct, breaks = c(-Inf, 70, 80, Inf), right = FALSE,
+                       labels = c("Below 70%", "70-79%", "80% or above"))
+  )
+```
+
+## Descriptive statistics
+
+Summary statistics of the numerical variables:
+
+```{r descriptives-numeric}
+chocolate %>%
+  select(rating, cocoa_pct, ingredient_n) %>%
+  get_summary_stats(type = "common")
+```
+
+Frequency tables of the categorical variables:
+
+```{r descriptives-categorical}
+chocolate %>% freq_table(high_rating)
+chocolate %>% freq_table(maker_group)
+chocolate %>% freq_table(cocoa_band)
+chocolate %>% filter(!is.na(lecithin)) %>% freq_table(lecithin)
+```
+
+Average rating by cocoa band, sorted from highest to lowest:
+
+```{r dplyr-summary}
+chocolate %>%
+  group_by(cocoa_band) %>%
+  summarise(n = n(),
+            mean_rating = mean(rating),
+            median_rating = median(rating)) %>%
+  arrange(desc(mean_rating))
+```
+
+The five highest rated bars:
+
+```{r top-five}
+chocolate %>%
+  slice_max(rating, n = 5, with_ties = FALSE) %>%
+  select(company_manufacturer, country_of_bean_origin, cocoa_pct, rating)
+```
+The following table shows the five manufacturers with the highest average rating among those with at least 10 reviewed bars. This is descriptive and is not one of our five tests.
+
+```{r top-manufacturers}
+chocolate %>%
+  select(company_manufacturer, rating) %>%
+  group_by(company_manufacturer) %>%
+  summarise(n = n(), mean_rating = mean(rating), .groups = "drop") %>%
+  filter(n >= 10) %>%
+  arrange(desc(mean_rating)) %>%
+  slice_max(mean_rating, n = 5, with_ties = FALSE)
+```
+# Hypothesis 1: Cocoa percentage and rating
+
+**H0:** The Spearman correlation between cocoa percentage and rating is zero.\
+**H1:** The Spearman correlation between cocoa percentage and rating is different from zero.
+
+We use the Spearman correlation because rating has only a few distinct values and is not normally distributed. Spearman looks for a monotonic relationship (as one variable increases, the other tends to increase or decrease) and does not need normality.
+
+```{r normality-1}
+chocolate %>% shapiro_test(rating, cocoa_pct)
+```
+
+```{r test-1}
+h1 <- chocolate %>% cor_test(cocoa_pct, rating, method = "spearman")
+h1
+```
+
+```{r graph-1, fig.cap="Cocoa percentage and rating, separated by cocoa range."}
+ggplot(chocolate, aes(cocoa_pct, rating, color = maker_group)) +
+  geom_jitter(width = 0.3, height = 0.05, alpha = 0.35, size = 1) +
+  facet_wrap(~ cocoa_band) +
+  labs(x = "Cocoa percentage", y = "Rating", color = "Manufacturer") +
+  theme_minimal()
+```
+
+**Interpretation:** The Spearman correlation is weak and negative (rho = -0.110, p < 0.001). Since p is smaller than 0.05, we reject H0. Bars with a higher cocoa percentage tend to have slightly lower ratings. However, the correlation is very small, so cocoa percentage explains only a small part of the differences in ratings.
+
+# Hypothesis 2: Ingredient count and rating
+
+**H0:** Rating distributions are the same for bars with 2, 3, 4, and 5 ingredients.\
+**H1:** At least one of these distributions is different.
+
+We remove missing ingredient entries and the very small groups with 1 and 6 ingredients. The group sizes are shown below. Ratings are discrete, and the Shapiro-Wilk tests reject normality in the groups. Therefore we use the Kruskal-Wallis test, which does not need normality. If it is significant, we use Dunn's test with the Holm adjustment to find which groups are different.
+
+```{r group-sizes-2}
+chocolate %>% filter(!is.na(ingredient_n)) %>% freq_table(ingredient_n)
+```
+
+```{r data-2}
+ingredient_data <- chocolate %>%
+  filter(ingredient_n %in% 2:5) %>%
+  mutate(ingredient_group = factor(ingredient_n))
+
+ingredient_data %>%
+  group_by(ingredient_group) %>%
+  get_summary_stats(rating,type="common")
+```
+
+```{r normality-2}
+ingredient_data %>%
+  group_by(ingredient_group) %>%
+  shapiro_test(rating)
+```
+
+```{r test-2}
+h2 <- ingredient_data %>% kruskal_test(rating ~ ingredient_group)
+h2
+```
+
+```{r posthoc-2}
+ingredient_data %>%
+  dunn_test(rating ~ ingredient_group)
+```
+
+```{r graph-2, fig.cap="Ratings by ingredient count and manufacturer location, separated by cocoa range."}
+ggboxplot(ingredient_data, x = "ingredient_group", y = "rating",
+          color = "maker_group", palette = "jco",
+          facet.by = "cocoa_band", short.panel.labs = FALSE) +
+  labs(x = "Number of ingredients", y = "Rating", color = "Manufacturer")
+```
+
+**Interpretation:** The Kruskal-Wallis test is significant (p < 0.001), so we reject H0. The ratings are not the same in all ingredient groups.
+
+The Dunn test compares the groups two by two. Five of the six pairs are different (p.adj < 0.05): 2 vs. 3, 2 vs. 4, 2 vs. 5, 3 vs. 4, and 3 vs. 5. Only the 4 and 5 ingredient groups are not different from each other (p.adj = 0.511).
+
+The 3-ingredient bars have the highest ratings, and the 4- and 5-ingredient bars have the lowest ratings.
+
+The graph is only for display. The test uses only the number of ingredients. Manufacturer location and cocoa range are shown as extra information.
+
+# Hypothesis 3: Bean origin and rating
+
+**H0:** Rating distributions are the same for the four most frequent bean origins.\
+**H1:** At least one origin has a different rating distribution.
+
+We choose the four bean origins that appear most often in the data. We choose them by frequency, not by their ratings. Ratings are discrete and the Shapiro-Wilk tests reject normality, so we use the Kruskal-Wallis test, which does not need normality.
+
+```{r data-3}
+top_origins <- chocolate %>%
+  count(country_of_bean_origin, sort = TRUE) %>%
+  slice_head(n = 4) %>%
+  pull(country_of_bean_origin)
+
+top_origins
+
+origin_data <- chocolate %>%
+  filter(country_of_bean_origin %in% top_origins) %>%
+  mutate(country_of_bean_origin = factor(country_of_bean_origin))
+```
+```{r summary-3}
+
+origin_data %>%
+  group_by(country_of_bean_origin) %>%
+  summarise(n = n(),
+            mean=mean(rating, na.rm=T),
+            median=median(rating, na.rm=T),
+            min=min(rating, na.rm=T),
+            max=max(rating, na.rm=T),.groups = "drop") %>%
+  slice_max(order_by = n, n = 4)
+```
+
+```{r normality-3}
+origin_data %>%
+  group_by(country_of_bean_origin) %>%
+  shapiro_test(rating)
+```
+
+```{r test-3}
+h3 <- origin_data %>% kruskal_test(rating ~ country_of_bean_origin)
+h3
+```
+
+```{r graph-3, fig.cap="Ratings for the four most common bean origins, separated by manufacturer location."}
+ggplot(origin_data, aes(country_of_bean_origin, rating,
+                        fill = country_of_bean_origin)) +
+  geom_boxplot() +
+  facet_wrap(~ maker_group) +
+  labs(x = "Bean origin", y = "Rating", fill = "Bean origin") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 35, hjust = 1))
+```
+
+**Interpretation:** The Kruskal-Wallis test is not significant (p = 0.803). Since p is larger than 0.05, we fail to reject H0. We did not find evidence that ratings are different among the four most common bean origins. Because the test is not significant, we do not need a post-hoc test. The boxplots look similar for all origins, in both manufacturer groups.
+
+# Hypothesis 4: Manufacturer location and rating
+
+**H0:** Rating distributions are the same for bars made by US manufacturers and bars made by other manufacturers.\
+**H1:** Rating distributions are different for the two groups.
+
+We compare two independent groups, so we use the Wilcoxon rank sum test. Ratings are discrete and not normally distributed, so we do not use the t-test. Note that the "Other" group includes many countries, so this is a general comparison.
+
+```{r summary-4}
+chocolate %>%
+  group_by(maker_group) %>%
+  get_summary_stats(rating, type = "common")
+```
+
+```{r test-4}
+h4 <- chocolate %>% wilcox_test(rating ~ maker_group, paired = FALSE)
+h4
+```
+
+```{r graph-4, fig.cap="Ratings for US and other manufacturers."}
+ggplot(chocolate, aes(maker_group, rating, fill = maker_group)) +
+  geom_boxplot() +
+  labs(x = "Manufacturer location", y = "Rating", fill = "Location") +
+  theme_minimal()
+```
+
+**Interpretation:** Both groups have the same median rating (3.25). The Wilcoxon test is not significant (p = 0.274). Since p is larger than 0.05, we fail to reject H0. We did not find evidence that ratings are different between US manufacturers and other manufacturers.
+
+# Hypothesis 5: Lecithin and high rating
+
+**H0:** Lecithin and a high rating (3.5 or above) are independent. In other words, the share of high-rated bars is the same for bars with and without lecithin.\
+**H1:** Lecithin and a high rating are associated.
+
+Both variables are categorical, so we use the chi-square test of independence. We remove the 87 bars with missing ingredient information. The test needs expected counts of at least 5 in every cell, so we check them first. For a 2x2 table, the test uses Yates' continuity correction by default.
+
+```{r data-5}
+lecithin_data <- chocolate %>% filter(!is.na(lecithin))
+
+lecithin_data %>% freq_table(lecithin, high_rating)
+```
+
+```{r test-5}
+tab5 <- table(lecithin_data$lecithin, lecithin_data$high_rating)
+tab5
+
+h5 <- chisq_test(tab5)
+h5
+
+expected_freq(h5)
+```
+
+```{r graph-5, fig.cap="Proportion of high-rated bars by lecithin presence and manufacturer location."}
+ggplot(lecithin_data, aes(lecithin, fill = high_rating)) +
+  geom_bar(position = "fill") +
+  facet_wrap(~ maker_group) +
+  scale_y_continuous(labels = function(x) paste0(round(x * 100), "%")) +
+  labs(x = "Contains lecithin", y = "Proportion of bars",
+       fill = "Rating at least 3.5") +
+  theme_minimal()
+```
+
+**Interpretation:** All expected counts are larger than 5, so the chi-square test is suitable. The test is not significant (p = 0.359). Since p is larger than 0.05, we fail to reject H0. We did not find evidence that lecithin is associated with a high rating. The graph shows the proportion of high-rated bars in each group. The test uses only lecithin and high rating. Manufacturer location is shown as extra information.
+
+# Conclusion and limitations
+
+We wanted to find out whether the features of dark chocolate bars are related to their ratings. We tested five questions at the 0.05 level.
+
+- **Cocoa percentage:** There is a weak negative relationship with rating. Bars with more cocoa tend to have slightly lower ratings, but the relationship is very small.
+- **Number of ingredients:** Ratings are different among the ingredient groups. The pairwise Dunn tests show which groups are different. Only the 4 and 5 ingredient groups are not different from each other.
+- **Bean origin:** We did not find a difference in ratings among the four most common origins.
+- **Manufacturer location:** We did not find a difference in ratings between US manufacturers and other manufacturers.
+- **Lecithin:** We did not find a relationship between lecithin and a high rating.
+
+Not finding a difference does not prove that there is no difference. It only means that our data did not give enough evidence.
+The data are observational, so our results show relationships, not cause and effect.
+
+# References
+
+1.  Flavors of Cacao. *Chocolate Bar Ratings*. <https://flavorsofcacao.com/chocolate_database.html>
+2.  Flavors of Cacao. *Review Guide*. <https://flavorsofcacao.com/review_guide.html>
+3.  TidyTuesday. *Chocolate Ratings*, 18 January 2022. <https://github.com/rfordatascience/tidytuesday/blob/main/data/2022/2022-01-18/readme.md>
+4.  Erhan Çene. *IST3110 Lecture Notes, Fall 2026-2027*. <https://erhancene.github.io/IST3110_2026_2027_FALL/>
+5.  Wickham, H., et al. *dplyr: A Grammar of Data Manipulation*. R package. <https://dplyr.tidyverse.org>
+6.  Wickham, H. *ggplot2: Elegant Graphics for Data Analysis*. <https://ggplot2.tidyverse.org>
+7.  Kassambara, A. *ggpubr: 'ggplot2' Based Publication Ready Plots*. R package. <https://rpkgs.datanovia.com/ggpubr/>
+8.  Kassambara, A. *rstatix: Pipe-Friendly Framework for Basic Statistical Tests*. R package. <https://rpkgs.datanovia.com/rstatix/>
